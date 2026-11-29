@@ -3,10 +3,15 @@ import { useEffect, useState } from 'react'
 import { projectCapabilities } from '../../../../middleware/shared/ports/types'
 import { useCapabilities, useProject } from '../../../../middleware/shared/providers'
 import { FolderIcon } from '../../../assets/icons/interface/Folder'
+import { useIsEditingLocked } from '../../../hooks/use-editing-lock'
 import { useTargetCapabilities } from '../../../hooks/use-target-capabilities'
 import { useOpenPLCStore } from '../../../store'
 import type { TabsProps } from '../../../store/slices/tabs'
-import { CreateEditorObjectFromTab, LIBRARY_MANIFEST_TAB_NAME } from '../../../store/slices/tabs/utils'
+import {
+  CreateEditorObjectFromTab,
+  HMI_SETTINGS_TAB_NAME,
+  LIBRARY_MANIFEST_TAB_NAME,
+} from '../../../store/slices/tabs/utils'
 import { isUserManagementCapableRuntime } from '../../../utils/device'
 import { isNativeScreenAvailable } from '../../../utils/native-screens'
 import { useToast } from '../../_features/[app]/toast/use-toast'
@@ -44,19 +49,21 @@ const Project = () => {
   const { toast } = useToast()
   const {
     project: {
-      data: { pous, dataTypes, globalVariableLists, configurations, servers, remoteDevices },
+      data: { pous, dataTypes, globalVariableLists, configurations, servers, remoteDevices, hmi },
       meta: { name, type: projectType, path: projectPath },
     },
     projectActions: { updateMetaName },
     tabsActions: { updateTabs },
     editorActions: { setEditor, addModel, getEditorFromEditors, removeModel },
     workspaceActions: { setSelectedProjectTreeLeaf },
+    hmiActions: { openSettings: openHmiSettings },
     searchQuery,
   } = useOpenPLCStore()
 
   // Read-only / forked projects can't be renamed — the backend rename
   // endpoint requires edit access, so gate the affordance here too.
   const canEdit = useOpenPLCStore((s) => s.workspace.canEdit)
+  const isEditingLocked = useIsEditingLocked()
 
   // Runtime User Management is only meaningful while connected to a runtime
   // (it reads/writes the runtime's account list over the authenticated API)
@@ -180,7 +187,7 @@ const Project = () => {
           id='project-name-container'
           className='flex h-8 w-full flex-1 cursor-default select-none items-center justify-start gap-1 rounded-lg bg-neutral-100 px-1.5 py-[1px] dark:bg-brand-dark'
           onClick={() => {
-            if (canEdit && !isRenaming) setIsEditing(true)
+            if (canEdit && !isRenaming && !isEditingLocked) setIsEditing(true)
           }}
         >
           <div className='flex-shrink-0'>
@@ -515,6 +522,51 @@ const Project = () => {
                     }
                   />
                 ))}
+            </ProjectTreeBranch>
+          )}
+
+          {(projectCaps.hasHmi || projectCaps.hasHmiWidgets) && hmi && (
+            <ProjectTreeBranch branchTarget='hmi'>
+              {projectCaps.hasHmi && (
+                <ProjectTreeLeaf
+                  leafLang='hmiSettings'
+                  leafType='hmi-settings'
+                  label={HMI_SETTINGS_TAB_NAME}
+                  onClick={() => openHmiSettings()}
+                />
+              )}
+              {(projectCaps.hasHmi ? hmi.screens : []).map((screen) => (
+                <ProjectTreeLeaf
+                  key={`screen-${screen.name}`}
+                  leafLang='hmiScreen'
+                  leafType='hmi-screen'
+                  label={screen.name}
+                  highlightQuery={searchQuery}
+                  onClick={() =>
+                    handleCreateTab({
+                      name: screen.name,
+                      path: `/hmi/${screen.name}`,
+                      elementType: { type: 'hmi-screen' },
+                    })
+                  }
+                />
+              ))}
+              {hmi.widgets.map((widget) => (
+                <ProjectTreeLeaf
+                  key={`widget-${widget.name}`}
+                  leafLang='hmiWidget'
+                  leafType='hmi-widget'
+                  label={widget.name}
+                  highlightQuery={searchQuery}
+                  onClick={() =>
+                    handleCreateTab({
+                      name: widget.name,
+                      path: `/hmi/widgets/${widget.name}`,
+                      elementType: { type: 'hmi-widget' },
+                    })
+                  }
+                />
+              ))}
             </ProjectTreeBranch>
           )}
 

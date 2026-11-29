@@ -2,6 +2,7 @@ import { zodLadderFlowSchema } from '../../../../middleware/shared/ports/flow-sc
 import type { SystemLibrary, UserLibrary } from '../../../../middleware/shared/ports/library-types'
 import type { PLCBody } from '../../../../middleware/shared/ports/open-plc-types'
 import type { PLCDataType, PLCPou, PLCStructureVariable, PLCVariable } from '../../../../middleware/shared/ports/types'
+import { pouLabelSource } from '../../../../middleware/shared/utils/ladder-layout'
 import type { OpenPLCStore } from '../../../store'
 import type { RungLadderState } from '../../../store/slices/ladder/types'
 import {
@@ -11,6 +12,7 @@ import {
   rungToSpec,
 } from '../../../store/slices/ladder/utils/rung-spec'
 import { scheduleFlowWriteBack } from '../../../store/slices/shared/flow-writeback'
+import { selectIsEditingLocked } from '../../../store/slices/workspace/selectors'
 import { computeHunks } from '../../../utils/ai-diff-review'
 import { isLegalIdentifier } from '../../../utils/keywords'
 import { getVariableRestrictionType, validateVariableType } from '../../../utils/PLC/validate-variable-type'
@@ -63,21 +65,33 @@ export type ToolExecutionOptions = {
   transpileProject?: ProjectStTranspiler
 }
 
-/** Tools whose success changes the POUs or data types the cached project ST was produced from. */
-const PROJECT_MUTATING_TOOLS = new Set([
-  'create_pou',
-  'update_pou_body',
-  'delete_pou',
-  'create_variable',
-  'update_variable',
-  'delete_variable',
-  'create_datatype',
-  'update_datatype',
-  'delete_datatype',
-  'add_rung',
-  'update_rung',
-  'delete_rung',
-])
+/**
+ * Every tool the executor dispatches, and whether it writes the project.
+ * A new tool has to be classified here or `dispatchTool` fails the type check.
+ */
+export const TOOL_ACCESS = {
+  create_pou: 'write',
+  update_pou_body: 'write',
+  create_variable: 'write',
+  delete_pou: 'write',
+  update_variable: 'write',
+  delete_variable: 'write',
+  create_datatype: 'write',
+  update_datatype: 'write',
+  delete_datatype: 'write',
+  read_project_state: 'read',
+  read_pou_body: 'read',
+  read_ladder_diagram: 'read',
+  add_rung: 'write',
+  update_rung: 'write',
+  delete_rung: 'write',
+} as const satisfies Record<string, 'read' | 'write'>
+
+export type ToolName = keyof typeof TOOL_ACCESS
+
+function isToolName(name: string): name is ToolName {
+  return name in TOOL_ACCESS
+}
 
 /**
  * Never throws — every error comes back as a failed ToolResult.
@@ -90,9 +104,15 @@ export async function executeTool(
   options: ToolExecutionOptions = {},
 ): Promise<ToolResult> {
   try {
+    if (isToolName(toolName) && TOOL_ACCESS[toolName] === 'write' && selectIsEditingLocked(store.getState())) {
+      return {
+        success: false,
+        message: 'The project is read-only while the debugger is active. Stop the debugger to change it.',
+      }
+    }
     // `await` keeps a rejection inside this try/catch (never-throws contract).
     const result = await dispatchTool(store, toolName, toolInput, options)
-    if (result.success && PROJECT_MUTATING_TOOLS.has(toolName)) invalidateSTCache()
+    if (result.success && isToolName(toolName) && TOOL_ACCESS[toolName] === 'write') invalidateSTCache()
     return result
   } catch (error) {
     return {
@@ -108,6 +128,8 @@ function dispatchTool(
   toolInput: unknown,
   options: ToolExecutionOptions,
 ): ToolResult | Promise<ToolResult> {
+  if (!isToolName(toolName)) return { success: false, message: `Unknown tool: ${toolName}` }
+
   switch (toolName) {
     case 'create_pou':
       return executeCreatePou(store, toolInput as CreatePouInput)
@@ -139,8 +161,10 @@ function dispatchTool(
       return executeUpdateRung(store, toolInput as UpdateRungInput)
     case 'delete_rung':
       return executeDeleteRung(store, toolInput as DeleteRungInput)
-    default:
-      return { success: false, message: `Unknown tool: ${toolName}` }
+    default: {
+      const unreachable: never = toolName
+      return unreachable
+    }
   }
 }
 
@@ -875,12 +899,15 @@ function buildAndPlaceRung(
   const globals = state.project.data.configurations.resource.globalVariables
   const planned = planInstanceVariables(pou, globals, spec.elements, state.libraries, state.project.data.pous)
 
-  const dryRun = buildRungFromSpec({
-    rungId,
-    spec,
-    variables: [...collectPouVariables(pou, globals), ...planned],
-    resolveBlock: (blockType) => resolveBlockVariant(blockType, state.libraries, state.project.data.pous),
-  })
+  const dryRun = buildRungFromSpec(
+    {
+      rungId,
+      spec,
+      variables: [...collectPouVariables(pou, globals), ...planned],
+      resolveBlock: (blockType) => resolveBlockVariant(blockType, state.libraries, state.project.data.pous),
+    },
+    pouLabelSource(state.project.data, pou.name),
+  )
   if (!dryRun.ok) return { success: false, message: dryRun.errors.join('; ') }
   const dryRunError = flowValidationError(pou.name, place(dryRun.rung))
   if (dryRunError) return { success: false, message: dryRunError }
@@ -894,12 +921,15 @@ function buildAndPlaceRung(
   /* istanbul ignore next -- defensive: the POU was just found above; nothing in between removes it */
   if (!freshPou) return { success: false, message: `POU "${pou.name}" not found.` }
 
-  const built = buildRungFromSpec({
-    rungId,
-    spec,
-    variables: collectPouVariables(freshPou, freshState.project.data.configurations.resource.globalVariables),
-    resolveBlock: (blockType) => resolveBlockVariant(blockType, freshState.libraries, freshState.project.data.pous),
-  })
+  const built = buildRungFromSpec(
+    {
+      rungId,
+      spec,
+      variables: collectPouVariables(freshPou, freshState.project.data.configurations.resource.globalVariables),
+      resolveBlock: (blockType) => resolveBlockVariant(blockType, freshState.libraries, freshState.project.data.pous),
+    },
+    pouLabelSource(freshState.project.data, pou.name),
+  )
   /* istanbul ignore next -- defensive: the dry run above already built this spec */
   if (!built.ok) return { success: false, message: built.errors.join('; ') }
 

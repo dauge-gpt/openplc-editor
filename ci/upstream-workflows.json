@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "component": "editor",
-  "baseline_commit": "9e979504193b1fbacf87112822438664a1f7b11a",
+  "baseline_commit": "cc4b3bf874628deae0cdf71bc1ac20ec18ee342a",
   "workflows": [
     {
       "original": ".github/workflows/build.yml",
@@ -16,7 +16,12 @@
     {
       "original": ".github/workflows/ci-build.yml",
       "archive": ".github/upstream-workflows/ci-build.yml.disabled",
-      "sha256": "9fbba35678b54c4558e567e4c4fae0a45b89393cda0dd8dcb2b5ae21e0fa9376"
+      "sha256": "b91ab72780bdf77aceb2d56f7cf2393c4428e2641d11908b618d6b3f32131fa9"
+    },
+    {
+      "original": ".github/workflows/ci-e2e-debug-lock.yml",
+      "archive": ".github/upstream-workflows/ci-e2e-debug-lock.yml.disabled",
+      "sha256": "867d4c8df78df4911f61953dd035523953ea5ba35b88157f13fb5932210aa54c"
     },
     {
       "original": ".github/workflows/ci-format.yml",
@@ -24,9 +29,14 @@
       "sha256": "97c4138db978a767d3b0f1d30756afd5e29bef89ac5c2873f748418c61d447ec"
     },
     {
+      "original": ".github/workflows/ci-hmi-core.yml",
+      "archive": ".github/upstream-workflows/ci-hmi-core.yml.disabled",
+      "sha256": "5cd33d8db14cacaf850c310070a253cb327b5c1cf4c6dcaac3f223b92f2a870b"
+    },
+    {
       "original": ".github/workflows/ci-lint.yml",
       "archive": ".github/upstream-workflows/ci-lint.yml.disabled",
-      "sha256": "1589349e948c02965c1aa5efaffeb9c4ceebb907050cde78740bc96329c6dbb0"
+      "sha256": "a71d5c276f87a566a56d6c453ab93487f0596d37c09591d391b137323dff72cc"
     },
     {
       "original": ".github/workflows/ci-sync.yml",
@@ -36,12 +46,12 @@
     {
       "original": ".github/workflows/ci-unit-tests.yml",
       "archive": ".github/upstream-workflows/ci-unit-tests.yml.disabled",
-      "sha256": "c79b2de1f4c09b78276b2e0d0c27dbe367390f7f52905b919755ec8089ae7357"
+      "sha256": "c694f7201b9a8519c44a72239298ceb6b1aef737655fbc0cdc0c51a24b7f76ee"
     },
     {
       "original": ".github/workflows/ci.yml",
       "archive": ".github/upstream-workflows/ci.yml.disabled",
-      "sha256": "7742852e4d041a50cfc3793caaa9015ab20539483f90cff05cba74c055724770"
+      "sha256": "8d23810d56e5ca5302a756373529087941823f6c2b4aaf4d283f2cf4092decaf"
     },
     {
       "original": ".github/workflows/cla.yml",
@@ -69,9 +79,34 @@
       "sha256": "e1ec41bd421b4747aeb6baa632a722faa41a4c9d0c6f405f521f71869af4c121"
     },
     {
+      "original": ".github/workflows/rebuild-release.yml",
+      "archive": ".github/upstream-workflows/rebuild-release.yml.disabled",
+      "sha256": "406384fdffb15708b409fd535c489f540860d9c41c5545b33fabdfc4f396c8b4"
+    },
+    {
       "original": ".github/workflows/release.yml",
       "archive": ".github/upstream-workflows/release.yml.disabled",
-      "sha256": "97ba9437748c475dbf1f3fb93b2dce4d62b14bca8281641cc8089792e0c057f7"
+      "sha256": "5e1a8b52bf19759c4e693bc8e5578c03d629ca63c96477daecc340aaffae2e3f"
+    },
+    {
+      "original": ".github/workflows/security-monthly.yml",
+      "archive": ".github/upstream-workflows/security-monthly.yml.disabled",
+      "sha256": "10be81cfe19756d98d81fb3421dc7370e42aa24a966d08a3b7bf5f7b843570ea"
+    },
+    {
+      "original": ".github/workflows/security-pr-gate.yml",
+      "archive": ".github/upstream-workflows/security-pr-gate.yml.disabled",
+      "sha256": "0d0f6e179730de80056d7d61cd4587eb8657104f664a3be178ea49d0d1a495cd"
+    },
+    {
+      "original": ".github/workflows/security-release-vulns.yml",
+      "archive": ".github/upstream-workflows/security-release-vulns.yml.disabled",
+      "sha256": "ec099bbb1be80eff81f5b97737d4c0d1066e2aacbfd9ae16c4780f3982cfd270"
+    },
+    {
+      "original": ".github/workflows/security-sbom.yml",
+      "archive": ".github/upstream-workflows/security-sbom.yml.disabled",
+      "sha256": "0d7161894914321e02d3c6a2f8df7dbca6a921caa69ae5ecc431c318cdf8bf3d"
     },
     {
       "original": ".github/workflows/test.yml",

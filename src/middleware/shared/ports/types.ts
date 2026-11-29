@@ -1,4 +1,5 @@
 import type { VppPackagePin } from '../../../backend/shared/types/PLC/devices/configuration'
+import type { ProjectHmi } from '../utils/hmi/project-files'
 import type { ConfiguredEtherCATDevice } from './esi-types'
 
 /** Default `T` is `unknown`, not `void`: TS 5.5+ collapses `{ success: true } & void` to `never`. */
@@ -479,6 +480,8 @@ export interface PLCProjectData {
   }
   /** Project-scope opaque data a VPP screen owns under its (packageId, screenId) key. */
   vppExtensions?: Record<string, Record<string, unknown>>
+  /** Absent when the project has no `hmi/` folder. */
+  hmi?: ProjectHmi
 }
 
 /** Alias used by Monaco completion providers */
@@ -534,6 +537,10 @@ export interface ProjectCapabilities {
   /** Show the runtime-connection status and Start/Stop controls. */
   hasRuntimeControls: boolean
   hasLibraryManifest: boolean
+  /** Show the HMI branch and the + menu's HMI Screen and HMI Widget entries. */
+  hasHmi: boolean
+  /** Author HMI widget blocks: a library project builds them into its archive. */
+  hasHmiWidgets: boolean
 }
 
 export function projectCapabilities(
@@ -554,6 +561,8 @@ export function projectCapabilities(
       hasDebugger: false,
       hasRuntimeControls: false,
       hasLibraryManifest: true,
+      hasHmi: false,
+      hasHmiWidgets: true,
     }
   }
   return {
@@ -570,6 +579,8 @@ export function projectCapabilities(
     hasDebugger: true,
     hasRuntimeControls: true,
     hasLibraryManifest: false,
+    hasHmi: true,
+    hasHmiWidgets: true,
   }
 }
 
@@ -690,6 +701,9 @@ export interface VppMetadata {
   } | null
 }
 
+/** `user`: a runtime licence for the hardware; `vpp`: a valid licence of the package; `vendor`: always licensed. */
+export type RuntimeLicenseMode = 'user' | 'vpp' | 'vendor'
+
 export interface PackageManifest {
   formatVersion: string
   package: {
@@ -707,6 +721,8 @@ export interface PackageManifest {
     minEditorVersion?: string
     /** Oldest runtime this package works with. Checked at compile time, since the target device is unknown at install time. */
     minRuntimeVersion?: string
+    /** Who licenses the OpenPLC Runtime on this package's targets. Absent on packages built before the field existed. */
+    runtimeLicense?: RuntimeLicenseMode
   }
   devices: Array<{
     id: string
@@ -742,6 +758,8 @@ export interface PackageManifest {
       configTemplate?: string
       /** Shape of the generated plugin config. Absent → "slots". */
       pluginConfigFormat?: 'slots' | 'io-ranges'
+      /** Sibling configs `conf/<plugin_name>.<file>.json` generated from custom screen buckets; validated when packed. */
+      screenConfigs?: ReadonlyArray<{ storageId: string; format: string; file: string }>
       requirements?: string
       source?: string
       /** Prebuilt arduino-hal library directory, linked via --library alongside `hal.source`. */
@@ -806,6 +824,33 @@ export interface InstalledPackage {
   devices: string[]
 }
 
+/** An archive arduino-cli is downloading, with sizes as it prints them. */
+export interface PackageDownloadProgress {
+  /** The archive, e.g. `arduino:avr-gcc@7.3.0-atmel3.6.1-arduino5`. */
+  item: string
+  /** Bytes so far and total, e.g. `12.34 MiB`. */
+  done: string
+  total: string
+  percent: number
+}
+
+/** Progress of a board package's dependency installation or removal (cores and libraries). */
+export interface PackageInstallProgress {
+  /** 1-based position of the running step; 0 while waiting. */
+  step: number
+  total: number
+  label: string
+  download?: PackageDownloadProgress
+  /** Set while an uninstall removes the package's cores and libraries, which cannot be cancelled. */
+  removing?: boolean
+}
+
+/** A console message from the startup dependency check, kept until a console can show it. */
+export interface StartupNotice {
+  level: 'info' | 'warning'
+  message: string
+}
+
 export interface ImportResult {
   success: boolean
   canceled?: boolean
@@ -813,6 +858,8 @@ export interface ImportResult {
   packageName?: string
   devices?: string[]
   error?: string
+  /** Reinstall only: how many cores and libraries were installed. */
+  installed?: number
 }
 
 export interface RemoteVersionEntry {

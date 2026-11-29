@@ -24,10 +24,12 @@ export const configuratorArchiveSchema = z
   // Zod string checks accumulate errors; pipe prevents scanning oversized data.
   // Avoid a repeated group whose regexp stack can overflow on large archives.
   .pipe(
-    z.string().refine(
-      (archive) => archive.length > 0 && archive.length % 2 === 0 && !/[^0-9a-fA-F]/.test(archive),
-      'is not hex',
-    ),
+    z
+      .string()
+      .refine(
+        (archive) => archive.length > 0 && archive.length % 2 === 0 && !/[^0-9a-fA-F]/.test(archive),
+        'is not hex',
+      ),
   )
 
 export const deviceReferenceSchema = z.object({
