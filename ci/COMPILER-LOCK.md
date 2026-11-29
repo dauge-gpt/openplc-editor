@@ -3,21 +3,24 @@
 The editor installs STruCpp through the root `package.json` and
 `package-lock.json`. `npm ci` checks the archive integrity before running package
 lifecycle scripts. `scripts/download-binaries.ts`, retained for existing setup,
-postinstall and prestart entrypoints, verifies the installed lock graph and
-resources; it no longer runs a second `npm install --no-save`. To reinstall use
-`npm ci`; the old `--force` setup argument fails with that instruction.
+postinstall and prestart entrypoints, verifies the installed compiler graph and
+resources. It also sets up the HMI widgets introduced in Editor 4.4.0. Reinstall
+the locked compiler with `npm ci`. The setup script accepts `--force` only when
+HMI widget setup is enabled.
 
 ## Reviewed upstream input
 
+The [OpenPLC Editor v4.4.0 release tree](https://github.com/Autonomy-Logic/openplc-editor/blob/v4.4.0/binary-versions.json) pins STruC++ v0.8.1.
+
 | Field | Value |
 | --- | --- |
-| Release | [STruCpp v0.7.0](https://github.com/Autonomy-Logic/STruCpp/releases/tag/v0.7.0) |
-| Source commit | `72dfcb8b1c5a41a68bfbf4b133169189c58f04b3` |
-| Annotated tag object | `35ddc5a7afca558ab844e1a7b0dbeb3ed60ef7ea` |
-| Asset | `strucpp-0.7.0.tgz`, GitHub asset ID `596368406` |
-| Size | `2637939` bytes |
-| SHA256 | `8d78ae92d931b87c06145520222d1491206f424c147ec66ea84653cb8b0e1be5` |
-| Published | `2026-09-28T20:42:09Z` |
+| Release | [STruCpp v0.8.1](https://github.com/Autonomy-Logic/STruCpp/releases/tag/v0.8.1) |
+| Source commit | `c66424cdcd08ea3c3725333770266a16c10b7113` |
+| Annotated tag object | `884c0e8bc2ddc88becb6618b01b97dbf579647d6` |
+| Asset | `strucpp-0.8.1.tgz`, GitHub asset ID `786237019` |
+| Size | `3016813` bytes |
+| SHA256 | `dc964997e2b4c65f00ec0a11f079f073d52099731042646c8730815f0dc98aaf` |
+| Published | `2026-11-24T07:55:55Z` |
 
 The SHA256 from the official GitHub release asset metadata was independently
 checked against the downloaded archive. Its base64 encoding is stored as the
@@ -25,7 +28,7 @@ compiler's npm SRI value. The source tag is provenance for the upstream release,
 not a claim that a local rebuild was compared byte for byte with the asset.
 
 The seven production dependencies are taken from the
-[upstream lock at the release commit](https://github.com/Autonomy-Logic/STruCpp/blob/72dfcb8b1c5a41a68bfbf4b133169189c58f04b3/package-lock.json):
+[upstream lock at the release commit](https://github.com/Autonomy-Logic/STruCpp/blob/c66424cdcd08ea3c3725333770266a16c10b7113/package-lock.json):
 `chevrotain` and the five `@chevrotain/*` packages at `11.0.3`, plus
 `lodash-es` at `4.17.21`. Each archive has an exact URL and SHA512 integrity in
 the root lock. Updating a version, source or digest is a reviewed lock change.

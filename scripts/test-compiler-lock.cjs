@@ -40,7 +40,7 @@ function fixture(t) {
 
 test('reviewed lock closes the eight-package compiler production graph', () => {
   const report = verifyCompiler(source, { installed: false })
-  assert.equal(report.version, '0.7.0')
+  assert.equal(report.version, '0.8.1')
   assert.equal(report.packages.length, 8)
   assert.equal(report.installed, false)
   assert.match(report.package_lock_sha256, /^[a-f0-9]{64}$/)

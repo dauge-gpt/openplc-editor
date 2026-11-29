@@ -325,6 +325,54 @@ describe('save-actions', () => {
       expect(fileSaved('Healthy')).toBe(true)
     })
 
+    describe('HMI persistence', () => {
+      const savedFiles = (port: ProjectPort) => vi.mocked(port.saveProject).mock.calls[0][0]
+
+      it('writes screens, widget blocks and HMI Settings, and queues a deleted screen', async () => {
+        const { hmiActions } = store.getState()
+        hmiActions.create('screen', 'Overview')
+        hmiActions.create('screen', 'Old')
+        hmiActions.create('widget', 'Badge')
+        store.getState().hmiActions.delete('screen', 'Old')
+
+        const projectPort = makeProjectPort()
+        await executeSaveProject(store, projectPort, capabilities)
+
+        expect(savedFiles(projectPort).hmiFiles.map((f) => f.relativePath)).toEqual([
+          'hmi/Overview.st',
+          'hmi/widgets/Badge.st',
+          'hmi/settings.json',
+        ])
+        expect(savedFiles(projectPort).deletions).toContain('hmi/Old.st')
+        expect(store.getState().files['Overview'].saved).toBe(true)
+      })
+
+      it('writes no HMI files for a project without an HMI', async () => {
+        const projectPort = makeProjectPort()
+        await executeSaveProject(store, projectPort, capabilities)
+        expect(savedFiles(projectPort).hmiFiles).toEqual([])
+      })
+
+      it('saves one screen with HMI Settings, and never project.json for it', async () => {
+        store.getState().hmiActions.create('screen', 'Overview')
+        const projectPort = makeProjectPort()
+        const result = await executeSaveFile(store, 'Overview', projectPort, capabilities)
+        expect(result.success).toBe(true)
+        const paths = vi.mocked(projectPort.saveFile).mock.calls.map(([path]) => path)
+        expect(paths.map((p) => p.replace(/^.*\/hmi\//, 'hmi/'))).toEqual(['hmi/Overview.st', 'hmi/settings.json'])
+        expect(store.getState().files['Overview'].saved).toBe(true)
+      })
+
+      it('reverts a screen to its file on disk', async () => {
+        store.getState().hmiActions.create('screen', 'Overview')
+        const projectPort = makeProjectPort()
+        vi.mocked(projectPort.readFileContent).mockResolvedValue({ success: true, content: 'ON DISK' })
+        const result = await reloadFileFromDisk(store, 'Overview', projectPort)
+        expect(result.success).toBe(true)
+        expect(store.getState().project.data.hmi?.screens[0].source).toBe('ON DISK')
+      })
+    })
+
     describe('.dt persistence', () => {
       const savedFiles = (port: ProjectPort) => vi.mocked(port.saveProject).mock.calls[0][0]
 
@@ -775,6 +823,57 @@ describe('project.json libraries', () => {
 
     // The declared version wins: the save fills gaps, it does not rewrite choices.
     expect(parsed.data.libraries).toEqual([{ name: 'demo-utils', version: '1.0.0' }])
+  })
+
+  describe('after a missing library is removed from the project', () => {
+    type LibraryRef = { name: string; version: string }
+
+    const isLibraryRef = (value: unknown): value is LibraryRef =>
+      typeof value === 'object' &&
+      value !== null &&
+      'name' in value &&
+      typeof value.name === 'string' &&
+      'version' in value &&
+      typeof value.version === 'string'
+
+    const savedRefs = (): LibraryRef[] => {
+      const parsed: unknown = JSON.parse(buildAllProjectFileContentsPure(store)['project.json'])
+      if (typeof parsed !== 'object' || parsed === null || !('data' in parsed)) {
+        throw new Error('project.json has no data object')
+      }
+      const { data } = parsed
+      if (typeof data !== 'object' || data === null || !('libraries' in data)) {
+        throw new Error('project.json data has no libraries field')
+      }
+      const libraries: unknown = data.libraries
+      if (!Array.isArray(libraries)) {
+        throw new Error('project.json data.libraries is not an array')
+      }
+      const entries: unknown[] = libraries
+      if (!entries.every(isLibraryRef)) {
+        throw new Error('project.json data.libraries has an entry without a string name and version')
+      }
+      return entries
+    }
+
+    beforeEach(() => {
+      const actions = store.getState().libraryActions
+      actions.setProjectLibraries([
+        { name: 'demo-utils', version: '2.1.0' },
+        { name: 'ghost-lib', version: '1.0.0' },
+      ])
+      actions.disableLibrary('ghost-lib')
+    })
+
+    it('leaves the removed library out of project.json', () => {
+      expect(savedRefs()).toEqual([{ name: 'demo-utils', version: '2.1.0' }])
+    })
+
+    it('reports nothing missing when the saved list is loaded again', () => {
+      store.getState().libraryActions.setProjectLibraries(savedRefs())
+
+      expect(store.getState().missingLibraries).toEqual([])
+    })
   })
 })
 

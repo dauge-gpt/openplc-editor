@@ -1,8 +1,13 @@
 {
   "strucpp": {
-    "version": "v0.7.0",
+    "version": "v0.8.1",
     "repository": "Autonomy-Logic/STruCpp",
-    "sha256": "8d78ae92d931b87c06145520222d1491206f424c147ec66ea84653cb8b0e1be5",
-    "size": 2637939
+    "sha256": "dc964997e2b4c65f00ec0a11f079f073d52099731042646c8730815f0dc98aaf",
+    "size": 3016813
+  },
+  "hmi-widgets": {
+    "version": "v1.4.0",
+    "repository": "Autonomy-Logic/openplc-hmi-widgets",
+    "sumsSha256": "848055670ab7c31e58f532920b6edd65da367c1c21d786b9ae3cc94ffa7d477e"
   }
 }

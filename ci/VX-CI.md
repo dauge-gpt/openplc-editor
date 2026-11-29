@@ -24,6 +24,13 @@ byte identity for this fork after the correction.
 The compiler is an integrity-pinned npm dependency; see [COMPILER-LOCK.md](COMPILER-LOCK.md)
 for release provenance, installation checks and report paths.
 
+## OpenPLC Editor v4.4.0
+
+The fork incorporates upstream commit `cc4b3bf874628deae0cdf71bc1ac20ec18ee342a` from the v4.4.0 tag. The compiler lock uses the exact STruC++ v0.8.1 archive
+from that release configuration. Upstream HMI object generation runs before the
+main and renderer bundles, which still build sequentially. The upstream package
+signature and package-content checks remain in use.
+
 ## 2026-11-15: compiler lock and local baseline investigation
 
 The former setup script accepted only a matching package version and performed

@@ -31,7 +31,7 @@ import type {
   PlatformLog,
   RuntimeV4Bundle,
 } from '../../../middleware/shared/ports/compiler-platform-port'
-import type { ExportableVariable } from '../../../middleware/shared/ports/plc-model-port'
+import type { HmiBuildSources } from '../../../middleware/shared/ports/hmi-preview-types'
 import type { StructuredCompileError } from '../../../middleware/shared/ports/types'
 import { composeRuntimeV4Bundle } from '../../../middleware/shared/utils/library/compose-runtime-v4-bundle'
 import { resolveModbusServerProfile } from '../../../middleware/shared/utils/modbus-server-profile'
@@ -40,6 +40,7 @@ import {
   resolveAddressProducerCapabilities,
   resolveTargetCapabilities,
 } from '../../../middleware/shared/utils/target-capabilities'
+import { resolveHmiPanel } from '../../../middleware/shared/utils/target-capabilities/hmi-panel'
 import type { BoardHalsCompileEntry } from '../firmware/build-arduino-cli-args'
 import { buildArduinoCliCompileArgs } from '../firmware/build-arduino-cli-args'
 import { isRetainConfigCapableRuntime, MIN_RETAIN_CONFIG_RUNTIME_VERSION } from '../firmware/runtime-version-gate'
@@ -49,8 +50,15 @@ import {
   describeVppRuntimeMismatch,
   isStrucppCompatibleRuntime,
 } from '../firmware/runtime-version-gate'
+import { composeHmiFirmware } from '../hmi/firmware/compose-hmi-firmware'
+import { hmiRamOverflowMessage } from '../hmi/firmware/ram-overflow'
 import { buildKnownPous, emitCompileErrorEvents } from '../library/program-build-helpers'
 import { runProgramBuildPipeline } from '../library/program-build-pipeline'
+import {
+  type DependencyHintSurface,
+  detectsMissingArduinoCore,
+  missingArduinoCoreHint,
+} from '../packages/arduino-dependencies'
 import type { DevicePin } from '../types/PLC/devices'
 // PLCProjectData is read from the schema-shape type (singular `configuration`)
 // because that's the runtime shape the editor's pipeline operates on.
@@ -59,6 +67,7 @@ import type { DevicePin } from '../types/PLC/devices'
 // in the architectural plan.
 import type { PLCProjectData } from '../types/PLC/open-plc'
 import { materialiseOpcUaCredentials } from './opcua-credentials'
+import { buildSimulatorWasmRequest, SIMULATOR_CXX_FLAGS } from './steps/build-simulator-wasm-request'
 import { buildCBlocksFromPous, composeFirmwareBundle } from './steps/compose-firmware-bundle'
 import {
   computeIoImage,
@@ -71,24 +80,14 @@ import {
   IMAGE_AREAS_RUNTIME_V4,
 } from './steps/compute-io-image'
 import { generateRuntimeConfs } from './steps/generate-confs'
-import { generateDefinesContent } from './steps/generate-defines'
+import { generateDefinesContent, generateProgramMd5Header } from './steps/generate-defines'
 import { generateImageConf } from './steps/generate-image-conf'
 import { generateRetainConf } from './steps/generate-retain-conf'
 import { generateVppConfigContent } from './steps/generate-vpp-config'
+import { buildHmiArtefactStep, HMI_UNSUPPORTED_RUNTIME, hmiNoPanelMessage } from './steps/hmi-artefact'
 import { narrowModbusTransports, selectModbusServer } from './steps/modbus-defines'
+import { simulatorLibraryUnits } from './steps/simulator-library-units'
 import { findEmptyFbdVariables } from './steps/validate-empty-variables'
-import { selectThirdPartyLibraries } from './third-party-libraries'
-
-// Variable classes that are inherently read-only to the Data Hub provider.
-const PIPELINE_READ_ONLY_VARIABLE_CLASSES = new Set<string>(['input', 'external', 'temp'])
-
-/** Mirror of `project-plc-model`'s `isVariableWritable`, kept on the pipeline side where the
- *  schema-shape POU variables are iterated. VAR_INPUT / VAR_EXTERNAL / VAR_TEMP and VAR_CONSTANT
- *  are RO regardless of the Data Hub picker's RW toggle. */
-function pipelineIsVariableWritable(variable: { class?: string; flag?: string }): boolean {
-  if (variable.flag === 'constant') return false
-  return !PIPELINE_READ_ONLY_VARIABLE_CLASSES.has(variable.class ?? 'local')
-}
 
 // ---------------------------------------------------------------------------
 // Public contract
@@ -109,10 +108,10 @@ export interface PipelineProgressEvent {
     | 'confs'
     | 'firmware-bundle'
     | 'runtime-v4-bundle'
+    | 'hmi'
     | 'embed-c-blocks'
-    | 'core-install'
-    | 'lib-install'
     | 'arduino-compile'
+    | 'simulator-compile'
     | 'runtime-version'
     | 'upload'
     | 'done'
@@ -134,19 +133,6 @@ export interface BoardHalsBuildEntry extends BoardHalsCompileEntry {
   /** Per-board #defines, fed through to `generateDefinesContent` as
    *  the `// Board defines` section. */
   define?: string | string[]
-  /** Per-board arduino-cli library list.  Sourced from `hals.json`
-   *  `extra_libraries` (static boards) and from VPP manifests'
-   *  `device.hal.extraArduinoLibraries` (installed VPP boards) — the
-   *  `BoardInfoResolver` collapses both onto the same key.  The
-   *  pipeline forwards these into `installArduinoLib`, which on the
-   *  editor runs `arduino-cli lib install <name>` and on the web
-   *  no-ops (compile-service backend pre-installs every library).
-   *
-   *  Per-board libs are the contract: a board that needs the
-   *  `Arduino_Opta_Blueprint` library declares it here, and the
-   *  install fires only when that board is selected.  Boards that
-   *  don't need a specific library never download it. */
-  extra_libraries?: string[]
   /** Names of the device's configuration screens, and the physical transport it
    *  exposes. Forwarded from the VPP manifest so the pipeline can resolve the
    *  SAME Modbus profile the screen resolves — what the board can serve over is
@@ -162,18 +148,10 @@ export interface BoardHalsBuildEntry extends BoardHalsCompileEntry {
    *  prebuilt boards (the `source` HAL still compiles as the integration layer).
    *  Sourced from the VPP manifest `device.hal.precompiledLibrary`. */
   precompiledLibraryDir?: string
-  /** Exact Arduino core version to install/verify before linking a prebuilt
-   *  arduino library (ABI-locked). From the VPP manifest `target.coreVersion`. */
-  coreVersion?: string
   /** Upload transport for arduino-cli targets. Absent/"serial" (default):
    *  serial-port upload. "ethernet": network upload, with the device IP passed
    *  as arduino-cli's `--port`. From `target.uploadMethod`. */
   uploadMethod?: 'serial' | 'ethernet'
-  /** Vendor board-manager index (`package_<vendor>_index.json`).  From the
-   *  VPP manifest `target.boardManagerUrl` or hals.json `board_manager_url`.
-   *  Forwarded to `installArduinoCore`, which passes it to arduino-cli as
-   *  `--additional-urls` so cores outside the built-in index resolve. */
-  boardManagerUrl?: string
   /** Compiler / runtime identifier (`'arduino-cli' | 'openplc-compiler'
    *  | 'simulator'`).  Used by `resolveTargetCapabilities`'s
    *  preset lookup — without this the resolver can't pick the right
@@ -203,7 +181,7 @@ export interface RunCompilePipelineArgs {
    *  Simulator'`, `'OpenPLC Runtime v4 (RPi)'`, `'Arduino Mega 2560'`). */
   boardTarget: string
   /** Runtime identifier from the matching `hals.json` entry:
-   *  `'simulator'` (avr8js), `'arduino-cli'` (direct Arduino board),
+   *  `'simulator'` (OpenPLC Simulator), `'arduino-cli'` (direct Arduino board),
    *  `'openplc-compiler'` (runtime v4 vPLC). */
   boardRuntime: string
   /** Resolved `hals.json` entry for `boardTarget`.  Carries the
@@ -328,6 +306,15 @@ export interface RunCompilePipelineArgs {
    *  `resolveTargetCapabilities(boardEntry)`, keeping capability
    *  semantics in one place. */
   vendorScreenData?: Record<string, unknown>
+  /** Where to tell the user how to repair a missing core when arduino-cli fails on one.
+   *  Absent means no hint, for hosts that do not install cores. */
+  dependencyHintSurface?: DependencyHintSurface
+  /** The project's HMI (`hmiBuildSources`), null when it has no screens. Runtime v4 builds ship it as `hmi/`; the
+   *  simulator leaves it out; any other target without an `hmi` capability refuses it before compiling. */
+  hmi: HmiBuildSources | null
+  /** Compiles the HMI's test-only display-list readout (function codes 0x4F, 0x50) into a board firmware with a
+   *  panel. Only `openplc-cli compile --hmi-test-readout` sets it. */
+  hmiTestReadout?: boolean
 }
 
 export interface RunCompilePipelineResult {
@@ -335,14 +322,13 @@ export interface RunCompilePipelineResult {
   /** Structured strucpp diagnostics from this run.  Carries
    *  the per-error events the renderer's navigation keys off. */
   errors?: StructuredCompileError[]
-  /** Compiled firmware bytes when the pipeline reached the
-   *  arduino-cli compile step successfully.  `undefined` when the
-   *  pipeline targeted runtime v4 (no arduino-cli step) or failed
-   *  before compile.  Caller decides what to do with these bytes
-   *  (editor: write to `Baremetal.ino.hex`; web: feed avr8js). */
+  /** Compiled firmware: the WebAssembly module for the simulator, the
+   *  arduino-cli output for a board when it produced a `.hex`.
+   *  `undefined` when the pipeline targeted runtime v4 or failed
+   *  before compile. */
   binary?: Uint8Array
   /** MD5 of the strucpp-compiled `program.st`.  Echoed back so
-   *  callers can use it as a cache key (defines.h PROGRAM_MD5
+   *  callers can use it as a cache key (program_md5.h PROGRAM_MD5
    *  refers to it). */
   md5?: string
   /** `true` when an upload step ran successfully (runtime v4 upload,
@@ -390,10 +376,11 @@ function bailError(
  *   - Runtime v4 (openplc-compiler runtime): preprocess → ST →
  *     strucpp → confs → composeRuntimeV4Bundle → version check →
  *     uploadRuntimeV4.
- *   - Simulator (avr8js):                   preprocess → ST →
- *     strucpp → defines → composeFirmwareBundle → installCore/Lib
- *     (no-op on web) → compileArduino → return hex.
- *   - Arduino direct (physical board):     same as simulator, then
+ *   - Simulator:                            preprocess → ST →
+ *     strucpp → defines → composeFirmwareBundle → compileToWasm →
+ *     return the module.
+ *   - Arduino direct (physical board):     preprocess → ST → strucpp →
+ *     defines → composeFirmwareBundle → compileArduino, then
  *     uploadArduinoBoard.
  *   - Runtime v3 (legacy):                  preprocess → ST →
  *     strucpp → embed c-blocks → uploadRuntimeV3.
@@ -451,6 +438,9 @@ async function runCompilePipelineInner(
     targetHidesPersistentStorage,
     vendorScreenData,
     editorVersion,
+    dependencyHintSurface,
+    hmi,
+    hmiTestReadout,
   } = args
 
   // Resolve the board's effective capabilities from `boardEntry`.
@@ -460,6 +450,10 @@ async function runCompilePipelineInner(
   // optional vpp flag) is compatible — the resolver only reads
   // those fields and treats unknowns as missing.
   const targetCapabilities = resolveTargetCapabilities(boardEntry)
+
+  if (hmi && !isRuntimeV4 && !isSimulator && !targetCapabilities.hmi) {
+    return bailError(emit, 'validate', hmiNoPanelMessage(boardTarget))
+  }
 
   // ---------------------------------------------------------------------
   // Step 0a: Size the I/O image from the project, and refuse a located
@@ -695,6 +689,7 @@ async function runCompilePipelineInner(
       emitCompileErrorEvents(
         stResult.errors.map((e) => ({ formatted: e.message, raw: e as unknown as never })),
         (msg, level, compileError) => emit({ stage: 'st', message: msg, level, compileError }),
+        'Structured Text generation failed:',
       )
     }
     return bailError(emit, 'st', 'Failed to generate Structured Text', stResult.errors)
@@ -725,13 +720,16 @@ async function runCompilePipelineInner(
     libraries: libraryArchives,
     missingLibraries,
     hasCBlocks,
+    separateLibraryFiles: isSimulator,
   })
   if (strucppResult.splitterFallbackMessage) {
     emit({ stage: 'st', message: strucppResult.splitterFallbackMessage, level: 'info' })
   }
   if (!strucppResult.success) {
-    emitCompileErrorEvents(strucppResult.errors, (msg, level, compileError) =>
-      emit({ stage: 'st', message: msg, level, compileError }),
+    emitCompileErrorEvents(
+      strucppResult.errors,
+      (msg, level, compileError) => emit({ stage: 'st', message: msg, level, compileError }),
+      'STruC++ compilation failed:',
     )
     return bailError(emit, 'strucpp', 'STruC++ compilation failed')
   }
@@ -847,7 +845,15 @@ async function runCompilePipelineInner(
     // map and the bundle is unchanged.  Without this, programs
     // upload but the runtime runs as a generic v4 with no physical
     // I/O — the diagnostic surface for that failure is silence.
-    const vppResult = await port.packageVppPlugin({ boardTarget }, makePlatformLog(emit, 'runtime-v4-bundle'))
+    const instances = (projectData.configuration?.resource?.instances ?? []).map((inst) => ({
+      name: inst.name,
+      program: inst.program,
+    }))
+    const vppExtensions = projectData.vppExtensions ?? {}
+    const vppResult = await port.packageVppPlugin(
+      { boardTarget, screenConfigInputs: { vppExtensions, debugMapContent: debugMapJson, instances } },
+      makePlatformLog(emit, 'runtime-v4-bundle'),
+    )
     if (vppResult.errors && vppResult.errors.length > 0) {
       return bailError(emit, 'runtime-v4-bundle', 'VPP plugin packaging failed.', vppResult.errors)
     }
@@ -859,76 +865,6 @@ async function runCompilePipelineInner(
         message: `Merged ${vppFileCount} VPP plugin file(s) into bundle (bundle now ${Object.keys(bundle).length} files)`,
         level: 'info',
       })
-    }
-
-    // VPP screen runtime emitters. Pulls `vppExtensions` from the project, calls each
-    // installed VPP's declared emitter JS in a sandbox, merges the resulting `conf/*.json` files
-    // into the bundle. Optional on the port; web omits it and we skip the stage.
-    const vppExtensionsRaw = (projectData as { vppExtensions?: Record<string, Record<string, unknown>> }).vppExtensions
-    if (port.collectVppScreenRuntimeArtifacts && vppExtensionsRaw && Object.keys(vppExtensionsRaw).length > 0) {
-      const exportableVariables: ExportableVariable[] = []
-      const addressByQualifier: Record<string, string> = {}
-      for (const entry of projectData.pous ?? []) {
-        if (entry.type !== 'program') continue
-        const pou = entry.data
-        for (const variable of pou.variables ?? []) {
-          const qualifier = `${pou.name}.${variable.name}`
-          const typeValue = variable.type?.value ?? ''
-          exportableVariables.push({
-            qualifier,
-            scope: { kind: 'program', programName: pou.name },
-            variable: variable.name,
-            type: typeValue.toUpperCase(),
-            isWritable: pipelineIsVariableWritable(variable),
-          })
-          addressByQualifier[qualifier] = variable.location ?? ''
-        }
-      }
-      const globals = projectData.configuration?.resource?.globalVariables ?? []
-      for (const g of globals) {
-        const qualifier = `GVL.${g.name}`
-        const typeValue = g.type?.value ?? ''
-        exportableVariables.push({
-          qualifier,
-          scope: { kind: 'gvl', listName: 'GVL' },
-          variable: g.name,
-          type: typeValue.toUpperCase(),
-          isWritable: pipelineIsVariableWritable(g),
-        })
-        addressByQualifier[qualifier] = g.location ?? ''
-      }
-      const vppInstances = (projectData.configuration?.resource?.instances ?? []).map(
-        (inst: { name: string; task: string; program: string }) => ({
-          name: inst.name,
-          task: inst.task,
-          program: inst.program,
-        }),
-      )
-      const screenRes = await port.collectVppScreenRuntimeArtifacts(
-        {
-          deviceId: boardTarget,
-          vppExtensions: vppExtensionsRaw,
-          exportableVariables,
-          addressByQualifier,
-          debugMapContent: debugMapJson,
-          instances: vppInstances,
-        },
-        makePlatformLog(emit, 'runtime-v4-bundle'),
-      )
-      if (screenRes.errors && screenRes.errors.length > 0) {
-        for (const message of screenRes.errors) {
-          emit({ stage: 'runtime-v4-bundle', message: `VPP screen emitter: ${message}`, level: 'warning' })
-        }
-      }
-      const screenCount = Object.keys(screenRes.files).length
-      if (screenCount > 0) {
-        Object.assign(bundle, screenRes.files)
-        emit({
-          stage: 'runtime-v4-bundle',
-          message: `Merged ${screenCount} VPP screen artifact(s) into bundle (bundle now ${Object.keys(bundle).length} files)`,
-          level: 'info',
-        })
-      }
     }
 
     // Persistent storage (RETAIN) settings travel with the program, exactly as
@@ -964,6 +900,23 @@ async function runCompilePipelineInner(
       message: `Generated image.conf (${Object.keys(ioImage.sizes).length} address area(s) sized from the project)`,
       level: 'info',
     })
+
+    if (hmi && versionCheck && !versionCheck.supportsHmi)
+      return bailError(emit, 'runtime-version', HMI_UNSUPPORTED_RUNTIME)
+    const hmiStep = await buildHmiArtefactStep({
+      hmi,
+      runtimeSupportsHmi: versionCheck ? versionCheck.supportsHmi : null,
+      libraryArchives,
+      capabilities: targetCapabilities,
+      debugMapJson,
+      md5,
+      instances,
+      runtimeHeaders: strucppRuntimeHeaders,
+      port,
+      log: makePlatformLog(emit, 'hmi'),
+    })
+    if (!hmiStep.ok) return bailError(emit, 'hmi', 'The HMI could not be built.')
+    Object.assign(bundle, hmiStep.files)
 
     // Write the bundle out BEFORE the compile-only branch, so `compile` and
     // `upload` leave the same artifacts on disk. Until this existed, the bundle
@@ -1090,13 +1043,7 @@ async function runCompilePipelineInner(
   }
 
   // ---------------------------------------------------------------------
-  // Step 4b: Runtime v3 branch — legacy target that ingests a single
-  // `program.st` (not a zip).  v3's on-device MatIEC recompiles the ST
-  // itself, so this MUST short-circuit BEFORE the arduino-cli path
-  // (core/lib install, firmware bundle, compile) — none of which apply
-  // to v3.  (Placing it after `installArduinoCore` was the bug: v3 has
-  // no Arduino core, so the install ran with an empty FQBN and aborted
-  // the build before the upload was ever reached.)
+  // Step 4b: Runtime v3 branch — uploads `program.st` and returns before the arduino-cli path.
   //
   // Strucpp already ran above purely as a correctness check; a strucpp
   // error bails before we get here, which is the desired behaviour
@@ -1136,70 +1083,12 @@ async function runCompilePipelineInner(
   }
 
   // ---------------------------------------------------------------------
-  // Step 4c: Arduino / Simulator path — install core + lib (no-op on
-  // web), generate defines.h, compose firmware bundle, compile via
-  // arduino-cli.
+  // Step 4c: Arduino / Simulator path — defines.h, firmware bundle, arduino-cli compile.
   // ---------------------------------------------------------------------
-  emit({ stage: 'core-install', message: 'Installing Arduino core...', level: 'info' })
-  const coreInstall = await port.installArduinoCore(
-    {
-      coreId: typeof boardEntry.platform === 'string' ? deriveArduinoCoreFromPlatform(boardEntry.platform) : '',
-      // Pin the exact core version for prebuilt arduino libraries (ABI-locked).
-      ...(boardEntry.coreVersion ? { coreVersion: boardEntry.coreVersion } : {}),
-      // Vendor board-manager index for cores outside arduino-cli's built-in
-      // list.  Resolved from the VPP manifest's `target.boardManagerUrl`; the
-      // editor turns it into `--additional-urls` (and refreshes the index)
-      // so the core can be auto-installed instead of erroring out with
-      // "Platform not found".
-      ...(boardEntry.boardManagerUrl ? { boardManagerUrl: boardEntry.boardManagerUrl } : {}),
-    },
-    makePlatformLog(emit, 'core-install'),
-  )
-  if (!coreInstall.ok) {
-    return bailError(emit, 'core-install', 'Failed to install Arduino core.', coreInstall.errors)
-  }
-
-  // Library install — forward the per-board `extra_libraries` list so
-  // boards that need a specific lib (Arduino_Opta_Blueprint for the
-  // Opta, P1AM for the P1AM board, etc.) get installed when that
-  // board is selected, and boards that don't never download it.
-  //
-  // Install is opportunistic: the editor adapter warns and continues
-  // on `arduino-cli lib install` failure because the library may
-  // already be available from another source the editor doesn't
-  // manage (sketchbook, system-wide install, custom library path).
-  // arduino-cli compile is the source of truth — if a required
-  // header truly can't be resolved, it fails with a precise message
-  // pointing at the file that needed it.  Web's adapter no-ops
-  // entirely (its compile-service backend pre-installs every
-  // library).  Either way `ok` should be true here; the defensive
-  // `!ok` branch below warns and continues if an adapter ever
-  // returns false.
-  emit({ stage: 'lib-install', message: 'Installing Arduino libraries...', level: 'info' })
-  const libInstall = await port.installArduinoLib(
-    {
-      libId: '',
-      extraLibraries: boardEntry.extra_libraries ?? [],
-      // Capability-driven, not board-name-driven: a target gets the OPC-UA stack
-      // because it declares `opcuaServer`.
-      thirdPartyLibraries: selectThirdPartyLibraries(targetCapabilities),
-    },
-    makePlatformLog(emit, 'lib-install'),
-  )
-  if (!libInstall.ok) {
-    emit({
-      stage: 'lib-install',
-      message:
-        'Warning: library install reported a failure. Continuing — arduino-cli compile will surface any genuinely missing headers.',
-      level: 'warning',
-    })
-  }
-
   // Build defines.h using the shared content authoring step.
   const definesH = generateDefinesContent({
     boardEntry,
     devicePinMapping,
-    buildMD5Hash: md5,
     boardRuntime,
     ...(vppModbusState !== undefined ? { vppModbusState } : {}),
     ...(modbusServer !== undefined ? { modbusServer } : {}),
@@ -1331,6 +1220,37 @@ async function runCompilePipelineInner(
     }
   }
 
+  const hmiPanel = isSimulator ? null : resolveHmiPanel(targetCapabilities.hmi)
+  let hmiFiles: Record<string, string> | undefined
+  let hmiDefines = ''
+  if (hmi && hmiPanel) {
+    const hmiLog = makePlatformLog(emit, 'hmi')
+    hmiLog(`Building the HMI for the board's panel (${hmi.screens.length} screen(s))...`, 'info')
+    const composed = await composeHmiFirmware({
+      sources: hmi,
+      panel: hmiPanel,
+      libraries: libraryArchives,
+      capabilities: targetCapabilities,
+      debugMapJson,
+      md5,
+      instances: (projectData.configuration?.resource?.instances ?? []).map((inst) => ({
+        name: inst.name,
+        program: inst.program,
+      })),
+      hmiSources: await port.readHmiSources(),
+      testReadout: hmiTestReadout === true,
+    })
+    const where = (d: { file: string; line?: number }) => (d.line === undefined ? d.file : `${d.file}:${d.line}`)
+    for (const w of composed.warnings) hmiLog(`${where(w)}: ${w.message}`, 'warning')
+    if (!composed.ok) {
+      for (const e of composed.errors) hmiLog(`${where(e)}: ${e.message}`, 'error')
+      return bailError(emit, 'hmi', 'The HMI could not be built.')
+    }
+    hmiLog(`HMI built: ${composed.tags.length} PLC variable(s)`, 'info')
+    hmiFiles = composed.files
+    hmiDefines = composed.defines
+  }
+
   // Compose firmware bundle (firmware skeleton + strucpp output +
   // c_blocks header/code + defines.h + optional vpp_config.h).
   // Pure function.
@@ -1340,12 +1260,16 @@ async function runCompilePipelineInner(
   const firmwareFiles = composeFirmwareBundle({
     strucppFiles: strucppFilesMap,
     cBlocks,
-    definesH,
+    definesH: definesH + hmiDefines,
+    programMd5H: generateProgramMd5Header(md5),
     vppConfigH,
     opcuaConfigH,
     s7commConfigH,
     firmwareSkeleton,
+    hmiFiles,
   })
+
+  if (isSimulator) return compileSimulatorModule(firmwareFiles, libraryArchives, port, emit, md5)
 
   // Build arduino-cli argv via the shared helper.  Same input/output
   // on both platforms.  `boardEntry` carries `platform` / `core` /
@@ -1363,38 +1287,34 @@ async function runCompilePipelineInner(
   // Run arduino-cli compile.  Editor: spawns the binary.  Web: HTTP
   // POST.  Both consume the same `files` map + `argv`.
   emit({ stage: 'arduino-compile', message: 'Compiling Arduino firmware...', level: 'info' })
+  const compileOutput: string[] = []
+  const compileLog = makePlatformLog(emit, 'arduino-compile')
   const compileResult = await port.compileArduino(
     { files: firmwareFiles, argv: arduinoArgs, parallel: arduinoCliParallel },
-    makePlatformLog(emit, 'arduino-compile'),
+    (message, level) => {
+      compileOutput.push(message)
+      compileLog(message, level)
+    },
   )
   if (!compileResult.ok) {
     if (compileResult.errors && compileResult.errors.length > 0) {
       emitCompileErrorEvents(
         compileResult.errors.map((e) => ({ formatted: e.message, raw: e as unknown as never })),
         (msg, level, compileError) => emit({ stage: 'arduino-compile', message: msg, level, compileError }),
+        'Arduino compilation failed:',
       )
     }
-    return bailError(emit, 'arduino-compile', 'Arduino compilation failed', compileResult.errors)
-  }
-
-  // Simulator: avr8js needs the Intel HEX bytes in memory.  The
-  // editor adapter reads `Baremetal.ino.hex` off disk for AVR builds;
-  // if it's missing here the compile silently succeeded but produced
-  // no .hex, which would crash the simulator loader downstream.
-  // Surface a precise error instead.  Non-simulator branches don't
-  // require `binary` — arduino-cli's upload step finds whatever
-  // artefact the core produced (.uf2 / .bin / .hex) on disk directly.
-  if (isSimulator) {
-    if (!compileResult.binary) {
-      return bailError(
-        emit,
-        'arduino-compile',
-        'Simulator build did not produce a .hex artefact.',
-        compileResult.errors,
-      )
+    const output = [...compileOutput, ...(compileResult.errors ?? []).map((e) => e.message)].join('\n')
+    const hmiRam = hmiFiles ? hmiRamOverflowMessage(output) : null
+    if (hmiRam) return bailError(emit, 'arduino-compile', hmiRam, compileResult.errors)
+    const failed = bailError(emit, 'arduino-compile', 'Arduino compilation failed', compileResult.errors)
+    if (dependencyHintSurface) {
+      if (detectsMissingArduinoCore(output)) {
+        const hint = missingArduinoCoreHint({ surface: dependencyHintSurface })
+        emit({ stage: 'error', message: hint, level: 'error' })
+      }
     }
-    emit({ stage: 'done', message: 'Simulator firmware ready', level: 'info' })
-    return { success: true, md5, binary: compileResult.binary, uploaded: false }
+    return failed
   }
 
   // Compile-only: skip the physical upload step.
@@ -1442,18 +1362,27 @@ async function runCompilePipelineInner(
 // Internal helpers
 // ---------------------------------------------------------------------------
 
-/**
- * Derive the arduino-cli core id from a fully-qualified board name.
- *
- *   `'arduino:avr:mega'` → `'arduino:avr'`
- *   `'arduino:samd:zero'` → `'arduino:samd'`
- *
- * Used to pass the core id to `port.installArduinoCore`.  On web
- * (where install is a no-op) this never actually drives anything;
- * on editor it gates arduino-cli's lazy install.
- */
-function deriveArduinoCoreFromPlatform(platform: string): string {
-  const parts = platform.split(':')
-  if (parts.length < 2) return ''
-  return `${parts[0]}:${parts[1]}`
+/** The simulator build: the composed firmware files compiled to one WebAssembly module, with no arduino-cli. */
+async function compileSimulatorModule(
+  firmwareFiles: Record<string, string>,
+  libraryArchives: readonly unknown[],
+  port: CompilerPlatformPort,
+  emit: (event: PipelineProgressEvent) => void,
+  md5: string,
+): Promise<RunCompilePipelineResult> {
+  const libraries = await simulatorLibraryUnits(firmwareFiles, libraryArchives, SIMULATOR_CXX_FLAGS)
+  if (!libraries.ok) return bailError(emit, 'simulator-compile', libraries.error)
+  const built = buildSimulatorWasmRequest(libraries.value.files, libraries.value.units)
+  if (!built.ok) return bailError(emit, 'simulator-compile', built.error)
+  emit({ stage: 'simulator-compile', message: 'Compiling the simulator module...', level: 'info' })
+  const result = await port.compileToWasm(built.request, makePlatformLog(emit, 'simulator-compile'))
+  if (!result.ok) return bailError(emit, 'simulator-compile', 'Simulator compilation failed.')
+  const { units, cached } = result.stats
+  emit({
+    stage: 'simulator-compile',
+    message: `Simulator module compiled: ${units} files (${cached} reused).`,
+    level: 'info',
+  })
+  emit({ stage: 'done', message: 'Simulator firmware ready', level: 'info' })
+  return { success: true, md5, binary: result.wasm, uploaded: false }
 }
